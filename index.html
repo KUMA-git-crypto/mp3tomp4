@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>画像と音声から動画を作成するツール</title>
+  
+  <!-- COOP/COEP セキュリティヘッダー対応のための Service Worker 登録 -->
+  <script src="coi-serviceworker.js" scope="./"></script>
+
+  <!-- Google Fonts & icons -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;800&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+  
+  <!-- UMD builds of FFmpeg and FFmpegUtil -->
+  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.15/dist/umd/ffmpeg.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@ffmpeg/util@0.12.2/dist/umd/index.js"></script>
+
+  <style>
+    :root {
+      --bg-gradient: linear-gradient(135deg, #0f172a 0%, #1e1b4b 50%, #311042 100%);
+      --card-bg: rgba(30, 41, 59, 0.7);
+      --card-border: rgba(255, 255, 255, 0.08);
+      --primary: #8b5cf6;
+      --primary-hover: #a78bfa;
+      --primary-glow: rgba(139, 92, 246, 0.4);
+      --success: #10b981;
+      --success-hover: #34d399;
+      --success-glow: rgba(16, 185, 129, 0.4);
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --glass-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.37);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      font-family: 'Outfit', 'Noto Sans JP', sans-serif;
+      background: var(--bg-gradient);
+      color: var(--text-main);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      overflow-x: hidden;
+    }
+
+    /* 背景のダイナミックアニメーション用の円 */
+    .bg-glow-1 {
+      position: absolute;
+      top: 10%;
+      left: 10%;
+      width: 300px;
+      height: 300px;
+      background: rgba(139, 92, 246, 0.15);
+      filter: blur(100px);
+      border-radius: 50%;
+      z-index: -1;
+      pointer-events: none;
+    }
+
+    .bg-glow-2 {
+      position: absolute;
+      bottom: 10%;
+      right: 10%;
+      width: 350px;
+      height: 350px;
+      background: rgba(236, 72, 153, 0.1);
+      filter: blur(120px);
+      border-radius: 50%;
+      z-index: -1;
+      pointer-events: none;
+    }
+
+    .container {
+      width: 100%;
+      max-width: 600px;
+      background: var(--card-bg);
+      backdrop-filter: blur(16px);
+      -webkit-backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      border-radius: 24px;
+      padding: 2.5rem 2rem;
+      box-shadow: var(--glass-shadow);
+      z-index: 10;
+      transition: transform 0.3s ease;
+    }
+
+    h1 {
+      font-size: 1.8rem;
+      font-weight: 800;
+      text-align: center;
+      margin-bottom: 2rem;
+      background: linear-gradient(to right, #a78bfa, #f472b6);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      line-height: 1.3;
+    }
+
+    .upload-section {
+      display: flex;
+      flex-direction: column;
+      gap: 1.5rem;
+      margin-bottom: 2rem;
+    }
+
+    .file-input-wrapper {
+      position: relative;
+    }
+
+    .file-label {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem;
+      border: 2px dashed rgba(139, 92, 246, 0.3);
+      border-radius: 16px;
+      background: rgba(15, 23, 42, 0.4);
+      cursor: pointer;
+      transition: all 0.2s ease;
+      text-align: center;
+    }
+
+    .file-label:hover {
+      border-color: var(--primary);
+      background: rgba(139, 92, 246, 0.05);
+      box-shadow: 0 0 15px rgba(139, 92, 246, 0.1);
+    }
+
+    .file-label.has-file {
+      border-color: var(--success);
+      border-style: solid;
+      background: rgba(16, 185, 129, 0.05);
+    }
+
+    .file-label.has-file:hover {
+      box-shadow: 0 0 15px rgba(16, 185, 129, 0.1);
+    }
+
+    .file-input {
+      display: none;
+    }
+
+    .upload-icon {
+      font-size: 2rem;
+      margin-bottom: 0.5rem;
+      transition: transform 0.2s ease;
+    }
+
+    .file-label:hover .upload-icon {
+      transform: translateY(-3px);
+    }
+
+    .upload-title {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-bottom: 0.25rem;
+    }
+
+    .file-name-display {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-top: 0.25rem;
+      padding: 0 0.5rem;
+    }
+
+    .btn-create {
+      width: 100%;
+      padding: 1.1rem;
+      font-size: 1.1rem;
+      font-weight: 700;
+      color: #ffffff;
+      background: linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%);
+      border: none;
+      border-radius: 16px;
+      cursor: pointer;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 4px 15px var(--primary-glow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+    }
+
+    .btn-create:hover:not(:disabled) {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(139, 92, 246, 0.6);
+      filter: brightness(1.1);
+    }
+
+    .btn-create:active:not(:disabled) {
+      transform: translateY(0);
+    }
+
+    .btn-create:disabled {
+      background: rgba(148, 163, 184, 0.2);
+      color: rgba(255, 255, 255, 0.3);
+      cursor: not-allowed;
+      box-shadow: none;
+    }
+
+    .status-area {
+      display: none;
+      margin-top: 2rem;
+      padding: 1.5rem;
+      border-radius: 16px;
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid rgba(255, 255, 255, 0.05);
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+    }
+
+    .spinner {
+      width: 48px;
+      height: 48px;
+      border: 4px solid rgba(255, 255, 255, 0.1);
+      border-left-color: var(--primary);
+      border-radius: 50%;
+      animation: spin 1s linear infinite;
+      margin-bottom: 1rem;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    .status-text {
+      font-size: 1rem;
+      font-weight: 600;
+      color: var(--text-main);
+      margin-bottom: 0.5rem;
+    }
+
+    .progress-bar-container {
+      width: 100%;
+      height: 6px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 3px;
+      overflow: hidden;
+      margin-top: 0.5rem;
+      display: none;
+    }
+
+    .progress-bar {
+      width: 0%;
+      height: 100%;
+      background: var(--primary);
+      transition: width 0.1s linear;
+    }
+
+    .result-area {
+      display: none;
+      margin-top: 2rem;
+      flex-direction: column;
+      align-items: center;
+      gap: 1.5rem;
+    }
+
+    .preview-video {
+      width: 100%;
+      border-radius: 16px;
+      background: #000;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
+      max-height: 350px;
+      object-fit: contain;
+    }
+
+    .btn-download {
+      width: 100%;
+      padding: 1.1rem;
+      font-size: 1.1rem;
+      font-weight: 700;
+      color: #ffffff;
+      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      border: none;
+      border-radius: 16px;
+      cursor: pointer;
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+      box-shadow: 0 4px 15px var(--success-glow);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.75rem;
+      text-decoration: none;
+    }
+
+    .btn-download:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 6px 20px rgba(16, 185, 129, 0.6);
+      filter: brightness(1.1);
+    }
+
+    .btn-download:active {
+      transform: translateY(0);
+    }
+
+    .footer {
+      margin-top: 2rem;
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      text-align: center;
+    }
+
+    /* モバイルでの調整 */
+    @media (max-width: 480px) {
+      body {
+        padding: 1rem;
+      }
+      .container {
+        padding: 1.5rem 1rem;
+      }
+      h1 {
+        font-size: 1.5rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="bg-glow-1"></div>
+  <div class="bg-glow-2"></div>
+
+  <main class="container">
+    <h1>画像と音声から動画を作成するツール</h1>
+
+    <div class="upload-section">
+      <!-- 画像の選択 -->
+      <div class="file-input-wrapper">
+        <label for="image-input" id="image-label" class="file-label">
+          <span class="upload-icon">🖼️</span>
+          <span class="upload-title">画像ファイルを選択</span>
+          <span class="file-name-display" id="image-filename">JPG / PNG 形式の画像</span>
+        </label>
+        <input type="file" id="image-input" class="file-input" accept="image/jpeg, image/png">
+      </div>
+
+      <!-- 音声の選択 -->
+      <div class="file-input-wrapper">
+        <label for="audio-input" id="audio-label" class="file-label">
+          <span class="upload-icon">🎵</span>
+          <span class="upload-title">音声ファイルを選択</span>
+          <span class="file-name-display" id="audio-filename">MP3 / M4A 形式の音声</span>
+        </label>
+        <input type="file" id="audio-input" class="file-input" accept="audio/mpeg, audio/mp4, audio/x-m4a">
+      </div>
+    </div>
+
+    <!-- 実行ボタン -->
+    <button id="btn-create" class="btn-create" disabled>
+      <span>🎥</span>動画を作成する
+    </button>
+
+    <!-- 進捗・ステータス表示 -->
+    <div id="status-area" class="status-area">
+      <div id="spinner" class="spinner"></div>
+      <div id="status-text" class="status-text">準備中...</div>
+      <div id="progress-container" class="progress-bar-container">
+        <div id="progress-bar" class="progress-bar"></div>
+      </div>
+    </div>
+
+    <!-- プレビュー＆ダウンロード -->
+    <div id="result-area" class="result-area">
+      <video id="preview-video" class="preview-video" controls></video>
+      <a id="btn-download" class="btn-download" href="#" download="output.mp4">
+        <span>📥</span>動画をダウンロード
+      </a>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>完全ローカル処理。サーバーにファイルはアップロードされません。</p>
+  </footer>
+
+  <script>
+    const { FFmpeg } = FFmpegWASM;
+    const { toBlobURL } = FFmpegUtil;
+
+    const imageInput = document.getElementById('image-input');
+    const audioInput = document.getElementById('audio-input');
+    const imageLabel = document.getElementById('image-label');
+    const audioLabel = document.getElementById('audio-label');
+    const imageFilename = document.getElementById('image-filename');
+    const audioFilename = document.getElementById('audio-filename');
+    const btnCreate = document.getElementById('btn-create');
+    
+    const statusArea = document.getElementById('status-area');
+    const spinner = document.getElementById('spinner');
+    const statusText = document.getElementById('status-text');
+    const progressContainer = document.getElementById('progress-container');
+    const progressBar = document.getElementById('progress-bar');
+    
+    const resultArea = document.getElementById('result-area');
+    const previewVideo = document.getElementById('preview-video');
+    const btnDownload = document.getElementById('btn-download');
+
+    let imageFile = null;
+    let audioFile = null;
+    let ffmpeg = null;
+    let audioDuration = 0;
+
+    // 音声の長さを取得する関数
+    function getAudioDuration(file) {
+      return new Promise((resolve) => {
+        const audio = new Audio();
+        audio.src = URL.createObjectURL(file);
+        audio.addEventListener('loadedmetadata', () => {
+          URL.revokeObjectURL(audio.src);
+          resolve(audio.duration);
+        });
+        audio.addEventListener('error', () => {
+          resolve(0); // エラー時は0を返す
+        });
+      });
+    }
+
+    // ファイル選択状態の更新
+    imageInput.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        imageFile = file;
+        imageFilename.innerText = file.name;
+        imageLabel.classList.add('has-file');
+      } else {
+        imageFile = null;
+        imageFilename.innerText = 'JPG / PNG 形式の画像';
+        imageLabel.classList.remove('has-file');
+      }
+      checkInputs();
+    });
+
+    audioInput.addEventListener('change', async (e) => {
+      const file = e.target.files[0];
+      if (file) {
+        audioFile = file;
+        audioFilename.innerText = file.name;
+        audioLabel.classList.add('has-file');
+        audioDuration = await getAudioDuration(file);
+      } else {
+        audioFile = null;
+        audioFilename.innerText = 'MP3 / M4A 形式の音声';
+        audioLabel.classList.remove('has-file');
+        audioDuration = 0;
+      }
+      checkInputs();
+    });
+
+    function checkInputs() {
+      if (imageFile && audioFile) {
+        btnCreate.removeAttribute('disabled');
+      } else {
+        btnCreate.setAttribute('disabled', 'true');
+      }
+    }
+
+    // FFmpegのロードと動画変換処理
+    btnCreate.addEventListener('click', async () => {
+      if (!imageFile || !audioFile) return;
+
+      // UI初期化
+      resultArea.style.display = 'none';
+      statusArea.style.display = 'flex';
+      btnCreate.setAttribute('disabled', 'true');
+      progressContainer.style.display = 'none';
+      progressBar.style.width = '0%';
+      spinner.style.display = 'block';
+
+      try {
+        if (!ffmpeg) {
+          statusText.innerText = 'FFmpegを読み込み中…';
+          ffmpeg = new FFmpeg();
+
+          // シングルスレッド版のFFmpegをCDNから読み込む
+          // これによりGitHub Pages等のCOOP/COEPヘッダーがない環境でも動作します
+          const baseURL = 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/umd';
+          await ffmpeg.load({
+            coreURL: await toBlobURL(`${baseURL}/ffmpeg-core.js`, 'text/javascript'),
+            wasmURL: await toBlobURL(`${baseURL}/ffmpeg-core.wasm`, 'application/wasm')
+          });
+        }
+
+        statusText.innerText = 'ファイルを読み込み中…';
+
+        // 拡張子を取得して仮想ファイル名を作成
+        const imgExt = imageFile.name.split('.').pop().toLowerCase();
+        const audExt = audioFile.name.split('.').pop().toLowerCase();
+        
+        const inputImgName = `input_img.${imgExt}`;
+        const inputAudName = `input_aud.${audExt}`;
+        const outputName = 'output.mp4';
+
+        // ファイルをFFmpegのメモリ上に書き込む
+        const imgData = new Uint8Array(await imageFile.arrayBuffer());
+        const audData = new Uint8Array(await audioFile.arrayBuffer());
+
+        await ffmpeg.writeFile(inputImgName, imgData);
+        await ffmpeg.writeFile(inputAudName, audData);
+
+        statusText.innerText = '動画に変換中…';
+        progressContainer.style.display = 'block';
+
+        // 進捗ログを解析して進捗バーを更新
+        ffmpeg.on('log', ({ message }) => {
+          console.log(message);
+          // time=00:00:05.12 などの文字列から進捗を計算
+          if (audioDuration > 0 && message.includes('time=')) {
+            const match = message.match(/time=(\d{2}):(\d{2}):(\d{2})\.(\d{2})/);
+            if (match) {
+              const hours = parseInt(match[1], 10);
+              const minutes = parseInt(match[2], 10);
+              const seconds = parseInt(match[3], 10);
+              const timeSec = (hours * 3600) + (minutes * 60) + seconds;
+              const percent = Math.min(100, Math.round((timeSec / audioDuration) * 100));
+              progressBar.style.width = `${percent}%`;
+            }
+          }
+        });
+
+        // 静止画+音声から動画を作成するFFmpegコマンド
+        // -loop 1 -i [画像] -i [音声] -c:v libx264 -c:a aac -b:a 192k -shortest output.mp4
+        // ※モバイルブラウザ互換性のためにピクセルフォーマット -pix_fmt yuv420p を追加しています
+        await ffmpeg.exec([
+          '-loop', '1',
+          '-i', inputImgName,
+          '-i', inputAudName,
+          '-c:v', 'libx264',
+          '-c:a', 'aac',
+          '-b:a', '192k',
+          '-pix_fmt', 'yuv420p',
+          '-shortest',
+          outputName
+        ]);
+
+        statusText.innerText = '完了！';
+        progressBar.style.width = '100%';
+        spinner.style.display = 'none';
+
+        // メモリ上から出力動画を読み出し、Blobにする
+        const data = await ffmpeg.readFile(outputName);
+        const videoBlob = new Blob([data.buffer], { type: 'video/mp4' });
+        const videoUrl = URL.createObjectURL(videoBlob);
+
+        // プレビューとダウンロードボタンの設定
+        previewVideo.src = videoUrl;
+        btnDownload.href = videoUrl;
+        
+        resultArea.style.display = 'flex';
+
+        // メモリを解放するために、一時仮想ファイルを削除
+        await ffmpeg.deleteFile(inputImgName);
+        await ffmpeg.deleteFile(inputAudName);
+        await ffmpeg.deleteFile(outputName);
+
+      } catch (error) {
+        console.error(error);
+        statusText.innerText = 'エラーが発生しました: ' + error.message;
+        spinner.style.display = 'none';
+      } finally {
+        checkInputs();
+      }
+    });
+  </script>
+</body>
+</html>
